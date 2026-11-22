@@ -606,9 +606,14 @@ deploy.yml'de repo_path dolu mu? (runner üzerindeki checkout dizini)" ;;
 
 # Projenin son deployment'larından karar: 'active <id>' | 'cloned' | 'none' (#1127)
 deploy_state() { # proje
+  runner=""
+  resp="$(orch_api GET "$ORCH_REGISTER_PATH")" || { echo none; return 0; }
+  case "$(http_code_of "$resp")" in
+    2??) runner="$(http_body_of "$resp" | python3 "$BOOT_DIR/lib/orch.py" project-runner "$1" 2>/dev/null || true)" ;;
+  esac
   resp="$(orch_api GET "$ORCH_DEPLOY_PATH?project=$(urlencode "$1")&limit=20")" || { echo none; return 0; }
   case "$(http_code_of "$resp")" in
-    2??) http_body_of "$resp" | python3 "$BOOT_DIR/lib/orch.py" deploy-state 2>/dev/null || echo none ;;
+    2??) http_body_of "$resp" | python3 "$BOOT_DIR/lib/orch.py" deploy-state $runner 2>/dev/null || echo none ;;
     *) echo none ;;
   esac
 }

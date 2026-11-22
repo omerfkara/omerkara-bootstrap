@@ -249,14 +249,25 @@ def cmd_deploy_state(argv):
     Çıktı: 'active <id>' (kuyrukta/çalışan var), 'cloned' (en az bir deployment
     bitmiş: runner'da klon var, /init gerekmez) ya da 'none' (ilk bağlantı)."""
     data = load_stdin()
+    runner = argv[0] if argv else ""
     for row in data:
         if pick(row, "status") in ("queued", "running"):
             print("active " + str(pick(row, "id")))
             return
-    if any(pick(row, "status") in ("done", "success") for row in data):
+    # Hedef runner değiştiyse eski runner'daki başarılı kayıt klon kanıtı değildir.
+    if any(pick(row, "status") in ("done", "success")
+           and (not runner or pick(row, "server") == runner) for row in data):
         print("cloned")
         return
     print("none")
+
+
+def cmd_project_runner(argv):
+    """stdin'deki proje listesinden <ad> projesinin target_runner'ı (yoksa boş)."""
+    for row in load_stdin():
+        if row.get("name") == argv[0]:
+            print(row.get("target_runner") or "")
+            return
 
 
 def cmd_envbody(argv):
@@ -286,7 +297,8 @@ def main():
                 "errors": cmd_errors, "get": cmd_get,
                 "table": cmd_table, "field": cmd_field,
                 "has-project": cmd_has_project, "envbody": cmd_envbody,
-                "deploy-state": cmd_deploy_state}
+                "deploy-state": cmd_deploy_state,
+                "project-runner": cmd_project_runner}
     if mode not in handlers:
         print(f"bilinmeyen mod: {mode}", file=sys.stderr)
         sys.exit(2)

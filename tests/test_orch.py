@@ -104,6 +104,17 @@ class DeployState(unittest.TestCase):
     def test_finished_history_means_clone_exists(self):
         self.assertEqual(self.state([{"id": 5, "status": "failed"}, {"id": 4, "status": "done"}]), "cloned")
 
+    def test_done_on_old_runner_is_not_a_clone_on_the_new_one(self):
+        rows = [{"id": 4, "status": "done", "target_runner": "ubuntu"}]
+        out = run("deploy-state", "pi", stdin=json.dumps(rows)).stdout.strip()
+        self.assertEqual(out, "none")
+        out = run("deploy-state", "ubuntu", stdin=json.dumps(rows)).stdout.strip()
+        self.assertEqual(out, "cloned")
+
+    def test_project_runner_is_read_from_the_project_list(self):
+        rows = [{"name": "a", "target_runner": "pi"}, {"name": "b", "target_runner": "ubuntu"}]
+        self.assertEqual(run("project-runner", "b", stdin=json.dumps(rows)).stdout.strip(), "ubuntu")
+
     def test_only_failed_or_empty_means_first_connection(self):
         self.assertEqual(self.state([{"id": 5, "status": "failed"}]), "none")
         self.assertEqual(self.state([]), "none")
