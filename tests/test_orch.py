@@ -88,5 +88,26 @@ class EnvBody(unittest.TestCase):
         self.assertNotEqual(run("envbody", deploy_yml("# yalnız yorum\n")).returncode, 0)
 
 
+class DeployState(unittest.TestCase):
+    """omk deploy kararı (#1127): izle / manual deploy / ilk bağlantı."""
+
+    def state(self, rows):
+        return run("deploy-state", stdin=json.dumps(rows)).stdout.strip()
+
+    def test_running_deployment_is_watched(self):
+        rows = [{"id": 7, "status": "running"}, {"id": 6, "status": "done"}]
+        self.assertEqual(self.state(rows), "active 7")
+
+    def test_queued_counts_as_active(self):
+        self.assertEqual(self.state([{"id": 9, "status": "queued"}]), "active 9")
+
+    def test_finished_history_means_clone_exists(self):
+        self.assertEqual(self.state([{"id": 5, "status": "failed"}, {"id": 4, "status": "done"}]), "cloned")
+
+    def test_only_failed_or_empty_means_first_connection(self):
+        self.assertEqual(self.state([{"id": 5, "status": "failed"}]), "none")
+        self.assertEqual(self.state([]), "none")
+
+
 if __name__ == "__main__":
     unittest.main()

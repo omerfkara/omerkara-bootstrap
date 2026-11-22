@@ -243,6 +243,22 @@ def cmd_has_project(argv):
     sys.exit(1)
 
 
+def cmd_deploy_state(argv):
+    """stdin'deki proje deployment listesinden 'omk deploy' kararı (#1127).
+
+    Çıktı: 'active <id>' (kuyrukta/çalışan var), 'cloned' (en az bir deployment
+    bitmiş: runner'da klon var, /init gerekmez) ya da 'none' (ilk bağlantı)."""
+    data = load_stdin()
+    for row in data:
+        if pick(row, "status") in ("queued", "running"):
+            print("active " + str(pick(row, "id")))
+            return
+    if any(pick(row, "status") in ("done", "success") for row in data):
+        print("cloned")
+        return
+    print("none")
+
+
 def cmd_envbody(argv):
     """.env dosyası → POST /api/env/<proje> gövdesi.
 
@@ -269,7 +285,8 @@ def main():
     handlers = {"register": cmd_register, "project": cmd_project,
                 "errors": cmd_errors, "get": cmd_get,
                 "table": cmd_table, "field": cmd_field,
-                "has-project": cmd_has_project, "envbody": cmd_envbody}
+                "has-project": cmd_has_project, "envbody": cmd_envbody,
+                "deploy-state": cmd_deploy_state}
     if mode not in handlers:
         print(f"bilinmeyen mod: {mode}", file=sys.stderr)
         sys.exit(2)

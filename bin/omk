@@ -548,13 +548,26 @@ Ortam seçimi yok: 'omk deploy --wait' main'in son halini deploy eder." ;;
   fi
 
 
-  # Orchestrator'da ayrı bir deploy ucu yok: normalde push + GitHub App tetikler.
-  # Elle tetikleme, projenin init ucuna deploy:true göndermekle yapılır.
+  # Elle tetikleme: klon runner'da varsa POST /api/deploy/<p> (manual), yoksa ilk
+  # bağlantı için init ucuna deploy:true (#1127). iOS bootstrap yalnız init'te var.
   path="$ORCH_REGISTER_PATH/$(urlencode "$PROJECT")/init"
+  body='{"deploy": true}'
   if [ "$IOS_BOOTSTRAP" = "1" ]; then
     body='{"deploy": true, "ios_bootstrap": true}'
-  else
-    body='{"deploy": true}'
+  elif [ "$DRY_RUN" != "1" ]; then
+    state="$(deploy_state "$PROJECT")"
+    case "$state" in
+      active\ *)
+        # Push'un webhook'u zaten deploy başlattı: ikinci kayıt açma, onu izle.
+        # --env verildiyse yeni env bir sonraki deploy'a kalır; tetikle.
+        if [ -z "$ENV_FILE" ]; then
+          id="${state#active }"
+          ok "Bu projede zaten deploy sürüyor (#$id), yenisi tetiklenmedi"
+          [ "$WAIT" = "1" ] && watch_deploy "$id"
+          return 0
+        fi ;;
+      cloned) path="/api/deploy/$(urlencode "$PROJECT")"; body="" ;;
+    esac
   fi
   if [ "$DRY_RUN" = "1" ]; then
     [ -n "$ENV_FILE" ] && dim "[dry-run] POST $ORCH_API/api/env/$(urlencode "$PROJECT")"
@@ -589,6 +602,15 @@ deploy.yml'de repo_path dolu mu? (runner üzerindeki checkout dizini)" ;;
   [ -n "$id" ] && ok "Deploy başlatıldı: $id" || ok "Deploy başlatıldı"
   [ "$WAIT" = "1" ] && [ -n "$id" ] && watch_deploy "$id"
   return 0
+}
+
+# Projenin son deployment'larından karar: 'active <id>' | 'cloned' | 'none' (#1127)
+deploy_state() { # proje
+  resp="$(orch_api GET "$ORCH_DEPLOY_PATH?project=$(urlencode "$1")&limit=20")" || { echo none; return 0; }
+  case "$(http_code_of "$resp")" in
+    2??) http_body_of "$resp" | python3 "$BOOT_DIR/lib/orch.py" deploy-state 2>/dev/null || echo none ;;
+    *) echo none ;;
+  esac
 }
 
 # Deployment bitene kadar durumu yoklar
