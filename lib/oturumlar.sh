@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+# omk oturumlar — aktif projeler için tmux + claude --remote-control oturumları.
+# omk'den çağrılır: cmd_oturumlar "$@"  (bkz. docs: omk oturumlar -h)
+
+oturumlar_usage() {
+  cat <<'USAGE'
+omk oturumlar [opsiyonlar]
+  Aktif projeler için claude-<klasör> tmux oturumu açar, `claude --remote-control`
+  başlatır ve /omerkara-sdlc ile aktif görev listesini çeker (telefondan devam için).
+
+  Aktif = ~/projects altında git deposu + CLAUDE.md'de Task API slug'ı + son N günde commit.
+  Slug: ``TASK_PROJECT=`x` `` ya da "Task API projesi: **`x`**" satırından okunur.
+
+Opsiyonlar:
+  -n            Sadece listele (dry-run)
+  -d <gün>      Son N günde commit alanlar (varsayılan 14)
+  -i a,b        Aktif listeye ek olarak bu klasörleri de aç (gün filtresi yok;
+                CLAUDE.md'de slug yoksa klasör adı slug sayılır)
+  -p a,b        SADECE bu klasörleri aç (-i ile aynı kurallar)
+  -l            Açık claude-* oturumlarını listele
+  -k [a,b]      claude-* oturumlarını kapat (ad verilirse yalnız onlar)
+  -h            Yardım
+Ortam: PROJECTS_ROOT (~/projects), CLAUDE_BOOT_DELAY (8 sn), TASK_TOKEN (zorunlu)
+USAGE
+}
+
+cmd_oturumlar() {
+  local ROOT="${PROJECTS_ROOT:-$HOME/projects}" GUN=14 DRY=0 KILL=0 LIST=0 ONLY="" INC="" KILLSET=""
+  local GECIKME="${CLAUDE_BOOT_DELAY:-8}" o
+  OPTIND=1
+  while getopts "nld:i:p:k:h" o; do
+    case $o in
+      n) DRY=1 ;; l) LIST=1 ;; d) GUN=$OPTARG ;; i) INC=$OPTARG ;; p) ONLY=$OPTARG ;;
+      k) KILL=1; KILLSET=$OPTARG ;; h) oturumlar_usage; return 0 ;; *) oturumlar_usage; return 1 ;;
+    esac
+  done
+  # '-k' argümansız kullanılabilsin diye: omk oturumlar -k ""  ya da  -k all
+  [ "$KILLSET" = "all" ] && KILLSET=""
+
+  command -v tmux >/dev/null || die "tmux yok (brew install tmux)"
+  command -v claude >/dev/null || die "claude yok"
+
+  if [ "$LIST" = 1 ]; then
+    tmux ls 2>/dev/null | grep '^claude-' || echo "claude oturumu yok"; return 0
+  fi
+  if [ "$KILL" = 1 ]; then
+    local s n
+    tmux ls -F '#S' 2>/dev/null | grep '^claude-' | while read -r s; do
+      if [ -n "$KILLSET" ]; then
+        case ",$KILLSET," in *",${s#claude-},"*) ;; *) continue ;; esac
+      fi
+      tmux kill-session -t "$s" && echo "kapatıldı: $s"
+    done
+    return 0
+  fi
+
+  [ -n "${TASK_TOKEN:-}" ] || die "TASK_TOKEN ortamda yok (omk setup / yeni kabuk aç)"
+
+  local esik acilan=0 dir ad slug son oturum s
+  local YENI=()
+  esik=$(( $(date +%s) - GUN*86400 ))
+
+  for dir in "$ROOT"/*/; do
+    dir=${dir%/}; ad=$(basename "$dir")
+    [ -d "$dir/.git" ] || continue
+    local secili=0
+    [ -n "$ONLY" ] && { case ",$ONLY," in *",$ad,"*) secili=1 ;; *) continue ;; esac; }
+    [ -n "$INC" ] && case ",$INC," in *",$ad,"*) secili=1 ;; esac
+
+    slug=""
+    if [ -f "$dir/CLAUDE.md" ]; then
+      slug=$(grep -o 'TASK_PROJECT=`[^`]*`' "$dir/CLAUDE.md" | head -1 | sed 's/.*=`\(.*\)`/\1/' || true)
+      [ -n "$slug" ] || slug=$(grep -o 'Task API projesi: \*\*`[^`]*`' "$dir/CLAUDE.md" | head -1 | sed 's/.*`\(.*\)`/\1/' || true)
+    fi
+    if [ "$secili" = 1 ]; then
+      [ -n "$slug" ] || slug="$ad"            # açıkça istenen proje: slug yoksa klasör adı
+    else
+      [ -n "$slug" ] || continue
+      son=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
+      [ "$son" -ge "$esik" ] || continue
+    fi
+
+    oturum="claude-$(echo "$ad" | tr -c 'A-Za-z0-9_\n-' '-')"
+    if tmux has-session -t "$oturum" 2>/dev/null; then
+      echo "var:    $oturum (atlandı)"; continue
+    fi
+    if [ "$DRY" = 1 ]; then
+      echo "açılırdı: $oturum  ($slug, son commit $(git -C "$dir" log -1 --format=%cr 2>/dev/null))"; continue
+    fi
+    tmux new-session -d -s "$oturum" -c "$dir" \
+      -e "TASK_PROJECT=$slug" -e "TASK_TOKEN=$TASK_TOKEN" \
+      ${TASK_API:+-e "TASK_API=$TASK_API"} \
+      "claude --remote-control '$ad'"
+    acilan=$((acilan+1)); YENI+=("$oturum")
+    echo "açıldı: $oturum  (TASK_PROJECT=$slug)"
+  done
+
+  [ "$DRY" = 1 ] && return 0
+  if [ "$acilan" -gt 0 ]; then
+    sleep "$GECIKME"
+    for s in "${YENI[@]}"; do tmux send-keys -t "$s" "/omerkara-sdlc" Enter; done
+  fi
+  echo; tmux ls 2>/dev/null | grep '^claude-' || echo "claude oturumu yok"
+  echo "Bağlan: tmux attach -t claude-<proje>   |   Telefon: Claude uygulaması > Code oturumları"
+}
