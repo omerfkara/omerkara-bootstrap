@@ -9,6 +9,8 @@ omk oturumlar [opsiyonlar]
   başlatır ve /omerkara-sdlc ile aktif görev listesini çeker (telefondan devam için).
 
   Aktif = ~/projects altında git deposu + CLAUDE.md'de Task API slug'ı + son N günde commit.
+  Açık görevi (todo/in_progress) olmayan otomatik seçilenler atlanır; -i/-p ile
+  istenenler her zaman açılır. API'ye ulaşılamazsa atlama yapılmaz.
   Slug: ``TASK_PROJECT=`x` `` ya da "Task API projesi: **`x`**" satırından okunur.
 
 Opsiyonlar:
@@ -22,6 +24,18 @@ Opsiyonlar:
   -h            Yardım
 Ortam: PROJECTS_ROOT (~/projects), CLAUDE_BOOT_DELAY (8 sn), TASK_TOKEN (zorunlu)
 USAGE
+}
+
+# Projede açık (todo + in_progress) görev sayısı; API'ye ulaşılamazsa boş döner (atlama yapılmaz).
+oturumlar_acik_gorev() { # slug
+  curl -s -m 15 -A omk -H "X-Task-Token: $TASK_TOKEN" \
+    "${TASK_API:-https://tasks.omerkara.com/api/v1}/tasks?project=$1" 2>/dev/null \
+    | python3 -c 'import sys,json
+try:
+    d=json.load(sys.stdin,strict=False)
+    print(len(d) if isinstance(d,list) else "")
+except Exception:
+    print("")' 2>/dev/null
 }
 
 cmd_oturumlar() {
@@ -56,7 +70,7 @@ cmd_oturumlar() {
 
   [ -n "${TASK_TOKEN:-}" ] || die "TASK_TOKEN ortamda yok (omk setup / yeni kabuk aç)"
 
-  local esik acilan=0 dir ad slug son oturum s
+  local esik acilan=0 dir ad slug son oturum s n
   local YENI=()
   esik=$(( $(date +%s) - GUN*86400 ))
 
@@ -78,6 +92,8 @@ cmd_oturumlar() {
       [ -n "$slug" ] || continue
       son=$(git -C "$dir" log -1 --format=%ct 2>/dev/null || echo 0)
       [ "$son" -ge "$esik" ] || continue
+      n=$(oturumlar_acik_gorev "$slug")
+      if [ "$n" = "0" ]; then echo "atlandı: $ad ($slug) — açık görev yok"; continue; fi
     fi
 
     oturum="claude-$(echo "$ad" | tr -c 'A-Za-z0-9_\n-' '-')"
