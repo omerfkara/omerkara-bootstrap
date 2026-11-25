@@ -16,7 +16,7 @@ omk oturumlar [opsiyonlar]
 Opsiyonlar:
   -n            Sadece listele (dry-run)
   -d <gün>      Son N günde commit alanlar (varsayılan 14)
-  -i a,b        Aktif listeye ek olarak bu klasörleri de aç (gün filtresi yok;
+  -i a,b        Aktif listeye ek olarak bu klasörleri de aç (gün filtresi ve git şartı yok;
                 CLAUDE.md'de slug yoksa klasör adı slug sayılır)
   -p a,b        SADECE bu klasörleri aç (-i ile aynı kurallar)
   -l            Açık claude-* oturumlarını listele
@@ -74,12 +74,20 @@ cmd_oturumlar() {
   local YENI=()
   esik=$(( $(date +%s) - GUN*86400 ))
 
+  # adı verilen ama bulunamayan klasörleri sessizce geçme
+  local istenen
+  for istenen in $(echo "$ONLY,$INC" | tr ',' ' '); do
+    [ -d "$ROOT/$istenen" ] || echo "bulunamadı: $ROOT/$istenen"
+  done
+
   for dir in "$ROOT"/*/; do
     dir=${dir%/}; ad=$(basename "$dir")
-    [ -d "$dir/.git" ] || continue
     local secili=0
     [ -n "$ONLY" ] && { case ",$ONLY," in *",$ad,"*) secili=1 ;; *) continue ;; esac; }
     [ -n "$INC" ] && case ",$INC," in *",$ad,"*) secili=1 ;; esac
+
+    # git şartı yalnız otomatik seçim için; adı verilen klasör her zaman açılır
+    [ "$secili" = 1 ] || [ -d "$dir/.git" ] || continue
 
     slug=""
     if [ -f "$dir/CLAUDE.md" ]; then
@@ -101,7 +109,7 @@ cmd_oturumlar() {
       echo "var:    $oturum (atlandı)"; continue
     fi
     if [ "$DRY" = 1 ]; then
-      echo "açılırdı: $oturum  ($slug, son commit $(git -C "$dir" log -1 --format=%cr 2>/dev/null))"; continue
+      echo "açılırdı: $oturum  ($slug, son commit $(git -C "$dir" log -1 --format=%cr 2>/dev/null || echo yok))"; continue
     fi
     tmux new-session -d -s "$oturum" -c "$dir" \
       -e "TASK_PROJECT=$slug" -e "TASK_TOKEN=$TASK_TOKEN" \
