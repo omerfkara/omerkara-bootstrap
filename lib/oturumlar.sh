@@ -5,6 +5,7 @@
 oturumlar_usage() {
   cat <<'USAGE'
 omk oturumlar [opsiyonlar]
+omk oturumlar -p <proje> ["prompt"]
   Aktif projeler için claude-<klasör> tmux oturumu açar, `claude --remote-control`
   başlatır ve /omerkara-sdlc ile aktif görev listesini çeker (telefondan devam için).
 
@@ -18,11 +19,14 @@ Opsiyonlar:
   -d <gün>      Son N günde commit alanlar (varsayılan 14)
   -i a,b        Aktif listeye ek olarak bu klasörleri de aç (gün filtresi ve git şartı yok;
                 CLAUDE.md'de slug yoksa klasör adı slug sayılır)
-  -p a,b        SADECE bu klasörleri aç (-i ile aynı kurallar)
+  -p a,b        SADECE bu klasörleri aç (-i ile aynı kurallar; açık görev şartı yok)
+  -p a "metin"  /omerkara-sdlc bitince ardından bu prompt'u gönder (oturum zaten
+                açıksa doğrudan ona gönderir). -pr "metin" biçimi de olur.
   -l            Açık claude-* oturumlarını listele
   -k [a,b]      claude-* oturumlarını kapat (ad verilirse yalnız onlar)
   -h            Yardım
-Ortam: PROJECTS_ROOT (~/projects), CLAUDE_BOOT_DELAY (8 sn), TASK_TOKEN (zorunlu)
+Ortam: PROJECTS_ROOT (~/projects), CLAUDE_BOOT_DELAY (8 sn),
+CLAUDE_IDLE_TIMEOUT (300 sn), TASK_TOKEN (zorunlu)
 USAGE
 }
 
@@ -38,9 +42,48 @@ except Exception:
     print("")' 2>/dev/null
 }
 
+# Claude boşa çıkana kadar bekler (üst üste 3 kontrol "esc to interrupt" yok).
+# Onay penceresi açıksa ya da süre dolarsa 1 döner: Enter yanlışlıkla bir şeyi onaylamasın.
+oturumlar_bosta_bekle() { # oturum
+  local bitis bos=0 ekran
+  bitis=$(( $(date +%s) + ${CLAUDE_IDLE_TIMEOUT:-300} ))
+  while [ "$(date +%s)" -lt "$bitis" ]; do
+    sleep 2
+    ekran=$(tmux capture-pane -t "=$1:" -p 2>/dev/null) || return 1
+    case "$ekran" in
+      *"esc to interrupt"*|*"Do you want to"*|*"Esc to cancel"*) bos=0 ;;
+      *) bos=$((bos+1)); [ "$bos" -ge 3 ] && return 0 ;;
+    esac
+  done
+  return 1
+}
+
+# Prompt'u yapıştırma olarak gönderir (çok satırlı metin erken gönderilmez).
+oturumlar_prompt_gonder() { # oturum metin
+  if ! oturumlar_bosta_bekle "$1"; then
+    echo "gönderilemedi: $1 meşgul ya da onay bekliyor — prompt'u elle yaz"; return 1
+  fi
+  printf '%s' "$2" | tmux load-buffer -b omk-prompt -
+  tmux paste-buffer -d -p -b omk-prompt -t "=$1:"
+  sleep 1
+  tmux send-keys -t "=$1:" Enter
+  echo "prompt gönderildi: $1"
+}
+
 cmd_oturumlar() {
   local ROOT="${PROJECTS_ROOT:-$HOME/projects}" GUN=14 DRY=0 KILL=0 LIST=0 ONLY="" INC="" KILLSET=""
   local GECIKME="${CLAUDE_BOOT_DELAY:-8}" o
+  local PROMPT="" a
+  local ARGS=()
+  while [ $# -gt 0 ]; do
+    if [ "$1" = "-pr" ]; then
+      [ $# -ge 2 ] || die "-pr bir prompt bekliyor"
+      PROMPT=$2; shift 2
+    else
+      ARGS+=("$1"); shift
+    fi
+  done
+  set -- ${ARGS[@]+"${ARGS[@]}"}
   OPTIND=1
   while getopts "nld:i:p:k:h" o; do
     case $o in
@@ -48,6 +91,11 @@ cmd_oturumlar() {
       k) KILL=1; KILLSET=$OPTARG ;; h) oturumlar_usage; return 0 ;; *) oturumlar_usage; return 1 ;;
     esac
   done
+  shift $((OPTIND-1))
+  [ $# -gt 0 ] && PROMPT="${PROMPT:+$PROMPT }$*"
+  if [ -n "$PROMPT" ] && [ -z "$ONLY" ]; then
+    die "prompt yalnızca -p <proje> ile kullanılır"
+  fi
   # '-k' argümansız kullanılabilsin diye: omk oturumlar -k ""  ya da  -k all
   [ "$KILLSET" = "all" ] && KILLSET=""
 
@@ -71,7 +119,7 @@ cmd_oturumlar() {
   [ -n "${TASK_TOKEN:-}" ] || die "TASK_TOKEN ortamda yok (omk setup / yeni kabuk aç)"
 
   local esik acilan=0 dir ad slug son oturum s n
-  local YENI=()
+  local YENI=() MEVCUT=() HEDEF=()
   esik=$(( $(date +%s) - GUN*86400 ))
 
   # adı verilen ama bulunamayan klasörleri sessizce geçme
@@ -105,8 +153,14 @@ cmd_oturumlar() {
     fi
 
     oturum="claude-$(echo "$ad" | tr -c 'A-Za-z0-9_\n-' '-')"
-    if tmux has-session -t "$oturum" 2>/dev/null; then
-      echo "var:    $oturum (atlandı)"; continue
+    HEDEF+=("$oturum")
+    if tmux has-session -t "=$oturum" 2>/dev/null; then
+      if [ -n "$PROMPT" ]; then
+        echo "var:    $oturum (prompt bu oturuma gidecek)"; MEVCUT+=("$oturum")
+      else
+        echo "var:    $oturum (atlandı)"
+      fi
+      continue
     fi
     if [ "$DRY" = 1 ]; then
       echo "açılırdı: $oturum  ($slug, son commit $(git -C "$dir" log -1 --format=%cr 2>/dev/null || echo yok))"; continue
@@ -119,11 +173,25 @@ cmd_oturumlar() {
     echo "açıldı: $oturum  (TASK_PROJECT=$slug)"
   done
 
-  [ "$DRY" = 1 ] && return 0
+  if [ "$DRY" = 1 ]; then
+    [ -z "$PROMPT" ] || echo "gönderilecek prompt: $PROMPT"
+    return 0
+  fi
   if [ "$acilan" -gt 0 ]; then
     sleep "$GECIKME"
-    for s in "${YENI[@]}"; do tmux send-keys -t "$s" "/omerkara-sdlc" Enter; done
+    for s in "${YENI[@]}"; do tmux send-keys -t "=$s:" "/omerkara-sdlc" Enter; done
   fi
-  echo; tmux ls 2>/dev/null | grep '^claude-' || echo "claude oturumu yok"
+  if [ -n "$PROMPT" ]; then
+    for s in ${YENI[@]+"${YENI[@]}"} ${MEVCUT[@]+"${MEVCUT[@]}"}; do
+      oturumlar_prompt_gonder "$s" "$PROMPT" || true
+    done
+  fi
+  echo
+  if [ -n "$ONLY" ]; then
+    # -p: yalnız istenen oturumları göster
+    for s in ${HEDEF[@]+"${HEDEF[@]}"}; do tmux ls 2>/dev/null | grep "^$s:" || true; done
+  else
+    tmux ls 2>/dev/null | grep '^claude-' || echo "claude oturumu yok"
+  fi
   echo "Bağlan: tmux attach -t claude-<proje>   |   Telefon: Claude uygulaması > Code oturumları"
 }
